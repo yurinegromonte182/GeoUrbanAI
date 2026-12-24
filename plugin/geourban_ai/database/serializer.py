@@ -90,6 +90,12 @@ def layer_to_supabase_records(
         if transform is not None:
             geom_4326.transform(transform)
 
+        # PostGIS espera geometrias 2D (geometry(Geometry, 4326)) — remove Z/M se existir (ex.: curvas 3D).
+        abs_geom = geom_4326.constGet().clone()
+        abs_geom.dropZValue()
+        abs_geom.dropMValue()
+        geom_4326 = QgsGeometry(abs_geom)
+
         attrs = {name: _clean_value(feat[name]) for name in field_names}
         codigo = _feature_code(feat, table_name, resolved_code_field, idx)
 

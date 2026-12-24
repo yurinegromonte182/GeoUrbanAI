@@ -52,3 +52,21 @@ def test_normalize_supabase_url_strips_rest_and_dashboard_paths() -> None:
     assert normalize_supabase_url("https://abc123.supabase.co/rest/v1/") == "https://abc123.supabase.co"
     assert normalize_supabase_url("https://supabase.com/dashboard/project/abc123/editor") == "https://abc123.supabase.co"
     assert normalize_supabase_url("abc123.supabase.co") == "https://abc123.supabase.co"
+
+
+def test_layer_to_supabase_records_drops_z_dimension() -> None:
+    from qgis.core import QgsFeature, QgsGeometry, QgsVectorLayer
+    from geourban_ai.database.serializer import layer_to_supabase_records
+
+    cn = QgsVectorLayer("LineStringZ?crs=EPSG:4326&field=ID:integer&field=ELEV:double", "cn", "memory")
+    f = QgsFeature(cn.fields())
+    f.setGeometry(QgsGeometry.fromWkt("LineStringZ (-36.71 -6.99 250, -36.70 -6.98 250)"))
+    f.setAttributes([10, 250.0])
+    cn.dataProvider().addFeatures([f])
+    cn.updateExtents()
+
+    rows = layer_to_supabase_records(cn, table_name="curvas_nivel", municipio_id=1)
+    assert len(rows) == 1
+    assert rows[0]["elev"] == 250.0
+    assert rows[0]["geom"].startswith("SRID=4326;LineString (")
+    assert "LineStringZ" not in rows[0]["geom"]
