@@ -45,6 +45,15 @@ class GeoUrbanAIPlugin:
         self.iface.addToolBarIcon(test_action)
         self.actions.append(test_action)
 
+        tile_action = QAction(
+            self.tr("01 — Recortar Ortomosaico em Tiles"),
+            self.iface.mainWindow(),
+        )
+        tile_action.triggered.connect(self.open_tile_algorithm)
+        self.iface.addPluginToMenu(PLUGIN_MENU_NAME, tile_action)
+        self.iface.addToolBarIcon(tile_action)
+        self.actions.append(tile_action)
+
     def unload(self) -> None:
         """Remove ações da interface e desregistra o Processing Provider."""
         for action in self.actions:
@@ -60,3 +69,7 @@ class GeoUrbanAIPlugin:
     def open_test_algorithm(self) -> None:
         """Abre o diálogo do algoritmo de teste inicial no Processing."""
         processing.execAlgorithmDialog("geourban_ai:test_copy_vector", {})
+
+    def open_tile_algorithm(self) -> None:
+        """Abre o diálogo do algoritmo de recorte em tiles no Processing."""
+        processing.execAlgorithmDialog("geourban_ai:tile_orthomosaic", {})
