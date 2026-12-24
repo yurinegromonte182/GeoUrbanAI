@@ -54,6 +54,15 @@ class GeoUrbanAIPlugin:
         self.iface.addToolBarIcon(tile_action)
         self.actions.append(tile_action)
 
+        ai_action = QAction(
+            self.tr("02 — Segmentar Tiles com IA (SAMGeo)"),
+            self.iface.mainWindow(),
+        )
+        ai_action.triggered.connect(self.open_ai_algorithm)
+        self.iface.addPluginToMenu(PLUGIN_MENU_NAME, ai_action)
+        self.iface.addToolBarIcon(ai_action)
+        self.actions.append(ai_action)
+
     def unload(self) -> None:
         """Remove ações da interface e desregistra o Processing Provider."""
         for action in self.actions:
@@ -73,3 +82,7 @@ class GeoUrbanAIPlugin:
     def open_tile_algorithm(self) -> None:
         """Abre o diálogo do algoritmo de recorte em tiles no Processing."""
         processing.execAlgorithmDialog("geourban_ai:tile_orthomosaic", {})
+
+    def open_ai_algorithm(self) -> None:
+        """Abre o diálogo de segmentação com IA no Processing."""
+        processing.execAlgorithmDialog("geourban_ai:segment_tiles_ai", {})

@@ -1,7 +1,7 @@
 """Serviço independente de inferência de IA do GeoUrban AI (fora do QGIS).
 
 Executa em `ai_engine/.venv` (Python 3.12 + PyTorch/CUDA + SAMGeo) e se comunica
-com o plugin QGIS via CLI e arquivos georreferenciados (GeoTIFF / GeoPackage / GeoJSON).
+com o plugin QGIS via CLI, eventos JSON de progresso e arquivos georreferenciados.
 """
 
 import argparse
@@ -9,10 +9,16 @@ import json
 from pathlib import Path
 import sys
 import time
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 ENGINE_DIR = Path(__file__).resolve().parent
 DEFAULT_WEIGHTS_DIR = ENGINE_DIR / "weights"
+VALID_MODES = ("quadra_lote", "logradouro", "geral")
+
+
+def _emit_event(payload: Dict[str, Any]) -> None:
+    """Imprime evento JSON por linha com flush imediato para leitura pelo QGIS."""
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
 
 
 def get_environment_info() -> Dict[str, Any]:
@@ -39,21 +45,147 @@ def get_environment_info() -> Dict[str, Any]:
     }
 
 
+def _enrich_and_merge_vectors(
+    vector_files: List[tuple[str, Path]],
+    output_path: Path,
+    mode: str,
+) -> int:
+    """Consolida vetores dos tiles em um único arquivo com atributos cartográficos."""
+    import geopandas as gpd
+    import pandas as pd
+
+    frames = []
+    for tile_id, vec_path in vector_files:
+        if not vec_path.is_file():
+            continue
+        gdf = gpd.read_file(vec_path)
+        if gdf.empty:
+            continue
+        gdf = gdf[gdf.geometry.notnull() & ~gdf.geometry.is_empty].copy()
+        if gdf.empty:
+            continue
+        gdf["tile_id"] = tile_id
+        gdf["classe_alvo"] = mode
+        frames.append(gdf)
+
+    if not frames:
+        empty_gdf = gpd.GeoDataFrame(
+            {
+                "tile_id": pd.Series(dtype="str"),
+                "classe_alvo": pd.Series(dtype="str"),
+                "area_m2": pd.Series(dtype="float64"),
+                "perimetro_m": pd.Series(dtype="float64"),
+                "compacidade": pd.Series(dtype="float64"),
+            },
+            geometry=[],
+        )
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        empty_gdf.to_file(output_path)
+        return 0
+
+    merged = gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), crs=frames[0].crs)
+    if merged.crs and not merged.crs.is_geographic:
+        areas = merged.geometry.area
+        perims = merged.geometry.length
+        merged["area_m2"] = areas.round(2)
+        merged["perimetro_m"] = perims.round(2)
+        # Compacidade isoperimétrica (4 * pi * A / P^2): próxima de 1 para polígonos compactos,
+        # próxima de 0 para faixas alongadas como logradouros.
+        merged["compacidade"] = (
+            (4.0 * 3.141592653589793 * areas) / (perims.pow(2).replace(0, float("nan")))
+        ).fillna(0.0).round(4)
+
+        if mode == "logradouro":
+            # Prioriza faixas alongadas ou áreas contínuas relevantes na pré-filtragem de vias
+            merged = merged[
+                (merged["compacidade"] <= 0.45) | (merged["area_m2"] >= 80.0)
+            ].copy()
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    merged.to_file(output_path)
+    return int(len(merged))
+
+
+def _resolve_input_tiles(input_path: Path, max_tiles: int = 0) -> List[tuple[str, Path]]:
+    """Resolve lista de (tile_id, path) a partir de .tif, pasta ou tiles_manifest.json."""
+    if not input_path.exists():
+        raise FileNotFoundError(f"Entrada não encontrada: {input_path}")
+
+    tiles: List[tuple[str, Path]] = []
+    if input_path.is_file():
+        if input_path.suffix.lower() == ".json":
+            manifest = json.loads(input_path.read_text(encoding="utf-8"))
+            for item in manifest.get("tiles", []):
+                tile_file = Path(item["file_path"])
+                if tile_file.is_file():
+                    tiles.append((item["tile_id"], tile_file))
+        else:
+            tiles.append((input_path.stem, input_path))
+    elif input_path.is_dir():
+        manifest_file = input_path / "tiles_manifest.json"
+        if manifest_file.is_file():
+            return _resolve_input_tiles(manifest_file, max_tiles=max_tiles)
+        for tif_file in sorted(input_path.glob("*.tif")):
+            tiles.append((tif_file.stem, tif_file))
+
+    if not tiles:
+        raise ValueError(f"Nenhum tile GeoTIFF válido encontrado em: {input_path}")
+
+    if max_tiles > 0:
+        tiles = tiles[:max_tiles]
+    return tiles
+
+
 def segment_tile(
     input_path: Path,
     mask_output: Path,
     vector_output: Path | None = None,
     model_type: str = "vit_b",
+    mode: str = "quadra_lote",
     checkpoint_dir: Path = DEFAULT_WEIGHTS_DIR,
     device: str = "auto",
     batch: bool = False,
-    min_size: int = 100,
-    simplify_tolerance: float | None = None,
+    min_size: int = 120,
+    simplify_tolerance: float | None = 0.20,
 ) -> Dict[str, Any]:
-    """Executa segmentação automática SAMGeo em um tile GeoTIFF e opcionalmente vetoriza."""
-    if not input_path.is_file():
-        raise FileNotFoundError(f"Tile de entrada não encontrado: {input_path}")
+    """Executa segmentação SAMGeo em um único tile GeoTIFF."""
+    return segment_batch(
+        input_path=input_path,
+        output_dir=mask_output.parent,
+        vector_output=vector_output,
+        single_mask_output=mask_output,
+        model_type=model_type,
+        mode=mode,
+        checkpoint_dir=checkpoint_dir,
+        device=device,
+        batch=batch,
+        min_size=min_size,
+        simplify_tolerance=simplify_tolerance,
+        max_tiles=1,
+    )
 
+
+def segment_batch(
+    input_path: Path,
+    output_dir: Path,
+    vector_output: Path | None = None,
+    single_mask_output: Path | None = None,
+    model_type: str = "vit_b",
+    mode: str = "quadra_lote",
+    checkpoint_dir: Path = DEFAULT_WEIGHTS_DIR,
+    device: str = "auto",
+    batch: bool = False,
+    min_size: int = 120,
+    simplify_tolerance: float | None = 0.20,
+    max_tiles: int = 0,
+) -> Dict[str, Any]:
+    """Carrega o modelo SAMGeo uma única vez e processa um ou mais tiles."""
+    if mode not in VALID_MODES:
+        raise ValueError(f"Modo inválido '{mode}'. Use um de: {VALID_MODES}")
+
+    tiles = _resolve_input_tiles(input_path, max_tiles=max_tiles)
+
+    import tempfile
     import torch
     from samgeo import SamGeo
 
@@ -64,9 +196,16 @@ def segment_tile(
     )
 
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    mask_output.parent.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     started = time.perf_counter()
+    _emit_event(
+        {
+            "event": "status",
+            "message": f"Carregando SAMGeo ({model_type}) em {resolved_device} | Alvo: {mode}",
+        }
+    )
+
     sam = SamGeo(
         model_type=model_type,
         automatic=True,
@@ -74,36 +213,115 @@ def segment_tile(
         checkpoint_dir=str(checkpoint_dir),
     )
 
-    sam.generate(
-        source=str(input_path),
-        output=str(mask_output),
-        foreground=True,
-        batch=batch,
-        erosion_kernel=(3, 3),
-        unique=True,
-        min_size=min_size,
-    )
+    total = len(tiles)
+    generated_masks: List[str] = []
+    temp_vectors: List[tuple[str, Path]] = []
 
-    vector_path_str = None
-    if vector_output is not None:
-        vector_output.parent.mkdir(parents=True, exist_ok=True)
-        sam.tiff_to_vector(
-            tiff_path=str(mask_output),
-            output=str(vector_output),
-            simplify_tolerance=simplify_tolerance,
-        )
-        vector_path_str = str(vector_output)
+    with tempfile.TemporaryDirectory(prefix="geourban_ai_tmp_") as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+        for idx, (tile_id, tile_path) in enumerate(tiles, start=1):
+            mask_path = (
+                single_mask_output
+                if (single_mask_output is not None and total == 1)
+                else (output_dir / f"{tile_id}_mask.tif")
+            )
+            mask_path.parent.mkdir(parents=True, exist_ok=True)
+
+            sam.generate(
+                source=str(tile_path),
+                output=str(mask_path),
+                foreground=True,
+                batch=batch,
+                erosion_kernel=(3, 3),
+                unique=True,
+                min_size=min_size,
+            )
+            generated_masks.append(str(mask_path))
+
+            if vector_output is not None:
+                tile_vec_path = tmp_dir / f"{tile_id}.gpkg"
+                sam.tiff_to_vector(
+                    tiff_path=str(mask_path),
+                    output=str(tile_vec_path),
+                    simplify_tolerance=simplify_tolerance,
+                )
+                temp_vectors.append((tile_id, tile_vec_path))
+
+            _emit_event(
+                {
+                    "event": "progress",
+                    "current": idx,
+                    "total": total,
+                    "percent": int((idx / total) * 100),
+                    "tile_id": tile_id,
+                }
+            )
+
+        feature_count = 0
+        vector_path_str = None
+        if vector_output is not None:
+            feature_count = _enrich_and_merge_vectors(
+                temp_vectors, vector_output, mode=mode
+            )
+            vector_path_str = str(vector_output)
 
     elapsed = round(time.perf_counter() - started, 2)
     return {
+        "event": "result",
         "status": "ok",
-        "input": str(input_path),
-        "mask_output": str(mask_output),
-        "vector_output": vector_path_str,
+        "mode": mode,
         "model_type": model_type,
         "device": resolved_device,
+        "tiles_processed": total,
+        "mask_output": generated_masks[0] if total == 1 else str(output_dir),
+        "vector_output": vector_path_str,
+        "feature_count": feature_count,
         "elapsed_s": elapsed,
     }
+
+
+def _add_common_seg_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--mode",
+        default="quadra_lote",
+        choices=VALID_MODES,
+        help="Alvo cartográfico: quadra_lote, logradouro ou geral",
+    )
+    parser.add_argument(
+        "--model-type",
+        default="vit_b",
+        choices=("vit_b", "vit_l", "vit_h"),
+        help="Backbone SAM (padrão vit_b recomendado para 6 GB VRAM)",
+    )
+    parser.add_argument(
+        "--checkpoint-dir",
+        type=Path,
+        default=DEFAULT_WEIGHTS_DIR,
+        help="Pasta de cache dos pesos do modelo",
+    )
+    parser.add_argument(
+        "--device",
+        default="auto",
+        choices=("auto", "cuda", "cpu"),
+        help="Dispositivo de execução",
+    )
+    parser.add_argument(
+        "--batch",
+        action="store_true",
+        help="Ativa modo em lotes internos do SAMGeo",
+    )
+    parser.add_argument(
+        "--min-size",
+        type=int,
+        default=120,
+        help="Área mínima em pixels para manter objetos segmentados",
+    )
+    parser.add_argument(
+        "--simplify-tolerance",
+        type=float,
+        default=0.20,
+        help="Tolerância de simplificação geométrica na vetorização",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -114,7 +332,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     seg = subparsers.add_parser(
         "segment-tile",
-        help="Segmenta um recorte GeoTIFF com SAMGeo e opcionalmente vetoriza.",
+        help="Segmenta um único recorte GeoTIFF com SAMGeo.",
     )
     seg.add_argument("--input", required=True, type=Path, help="Caminho do tile .tif")
     seg.add_argument(
@@ -129,41 +347,37 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Caminho vetorial de saída (.gpkg ou .geojson)",
     )
-    seg.add_argument(
-        "--model-type",
-        default="vit_b",
-        choices=("vit_b", "vit_l", "vit_h"),
-        help="Backbone SAM (padrão vit_b recomendado para 6 GB VRAM)",
+    _add_common_seg_args(seg)
+
+    batch_cmd = subparsers.add_parser(
+        "segment-batch",
+        help="Segmenta um tile, pasta ou tiles_manifest.json carregando o modelo uma vez.",
     )
-    seg.add_argument(
-        "--checkpoint-dir",
+    batch_cmd.add_argument(
+        "--input",
+        required=True,
         type=Path,
-        default=DEFAULT_WEIGHTS_DIR,
-        help="Pasta de cache dos pesos do modelo",
+        help="Tile .tif, pasta de tiles ou arquivo tiles_manifest.json",
     )
-    seg.add_argument(
-        "--device",
-        default="auto",
-        choices=("auto", "cuda", "cpu"),
-        help="Dispositivo de execução",
+    batch_cmd.add_argument(
+        "--output-dir",
+        required=True,
+        type=Path,
+        help="Pasta onde serão gravadas as máscaras .tif",
     )
-    seg.add_argument(
-        "--batch",
-        action="store_true",
-        help="Ativa modo em lotes internos do SAMGeo",
+    batch_cmd.add_argument(
+        "--vector-output",
+        required=True,
+        type=Path,
+        help="Arquivo vetorial consolidado (.gpkg)",
     )
-    seg.add_argument(
-        "--min-size",
+    batch_cmd.add_argument(
+        "--max-tiles",
         type=int,
-        default=100,
-        help="Área mínima em pixels para manter objetos segmentados",
+        default=0,
+        help="Limite máximo de tiles (0 = todos)",
     )
-    seg.add_argument(
-        "--simplify-tolerance",
-        type=float,
-        default=None,
-        help="Tolerância de simplificação geométrica na vetorização",
-    )
+    _add_common_seg_args(batch_cmd)
 
     return parser
 
@@ -180,17 +394,32 @@ def main(argv=None) -> int:
             mask_output=args.mask_output,
             vector_output=args.vector_output,
             model_type=args.model_type,
+            mode=args.mode,
             checkpoint_dir=args.checkpoint_dir,
             device=args.device,
             batch=args.batch,
             min_size=args.min_size,
             simplify_tolerance=args.simplify_tolerance,
         )
+    elif args.command == "segment-batch":
+        result = segment_batch(
+            input_path=args.input,
+            output_dir=args.output_dir,
+            vector_output=args.vector_output,
+            model_type=args.model_type,
+            mode=args.mode,
+            checkpoint_dir=args.checkpoint_dir,
+            device=args.device,
+            batch=args.batch,
+            min_size=args.min_size,
+            simplify_tolerance=args.simplify_tolerance,
+            max_tiles=args.max_tiles,
+        )
     else:
         parser.error(f"Comando desconhecido: {args.command}")
         return 2
 
-    print(json.dumps(result, ensure_ascii=False))
+    _emit_event(result)
     return 0
 
 
