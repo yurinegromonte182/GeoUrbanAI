@@ -1,0 +1,62 @@
+"""Classe principal do plugin GeoUrban AI no QGIS."""
+
+import os
+
+import processing
+from qgis.core import QgsApplication
+from qgis.PyQt.QtCore import QCoreApplication
+from qgis.PyQt.QtWidgets import QAction
+
+from .core.config import PLUGIN_MENU_NAME, PLUGIN_NAME
+from .core.logger import log_info
+from .processing_provider.provider import GeoUrbanAIProvider
+
+
+class GeoUrbanAIPlugin:
+    """Gerencia ciclo de vida, menu e Processing Provider do plugin."""
+
+    def __init__(self, iface):
+        self.iface = iface
+        self.plugin_dir = os.path.dirname(__file__)
+        self.provider = None
+        self.actions = []
+
+    @staticmethod
+    def tr(message: str) -> str:
+        return QCoreApplication.translate("GeoUrbanAI", message)
+
+    def initProcessing(self) -> None:
+        """Registra o provedor de algoritmos na Caixa de Ferramentas."""
+        if self.provider is None:
+            self.provider = GeoUrbanAIProvider()
+            QgsApplication.processingRegistry().addProvider(self.provider)
+            log_info("Processing Provider 'GeoUrban AI' registrado com sucesso.")
+
+    def initGui(self) -> None:
+        """Inicializa provedor, ações de menu e barra de ferramentas."""
+        self.initProcessing()
+
+        test_action = QAction(
+            self.tr("Teste 01 — Copiar Camada para GeoPackage"),
+            self.iface.mainWindow(),
+        )
+        test_action.triggered.connect(self.open_test_algorithm)
+        self.iface.addPluginToMenu(PLUGIN_MENU_NAME, test_action)
+        self.iface.addToolBarIcon(test_action)
+        self.actions.append(test_action)
+
+    def unload(self) -> None:
+        """Remove ações da interface e desregistra o Processing Provider."""
+        for action in self.actions:
+            self.iface.removePluginMenu(PLUGIN_MENU_NAME, action)
+            self.iface.removeToolBarIcon(action)
+        self.actions.clear()
+
+        if self.provider is not None:
+            QgsApplication.processingRegistry().removeProvider(self.provider)
+            self.provider = None
+            log_info(f"Processing Provider '{PLUGIN_NAME}' removido.")
+
+    def open_test_algorithm(self) -> None:
+        """Abre o diálogo do algoritmo de teste inicial no Processing."""
+        processing.execAlgorithmDialog("geourban_ai:test_copy_vector", {})

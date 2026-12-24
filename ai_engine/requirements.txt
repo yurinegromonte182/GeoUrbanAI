@@ -1,0 +1,10 @@
+# Dependências do ambiente independente de IA (Python 3.12 + GPU RTX 3050).
+# Instalar em ai_engine/.venv — NUNCA no Python interno do QGIS.
+#
+# Passo 1: Instalar PyTorch com CUDA (consultar comando oficial em pytorch.org para a versão CUDA desejada)
+# Passo 2: Descomentar e validar gradualmente na Fase 3:
+# segment-geospatial
+# ultralytics
+# rasterio
+# geopandas
+# shapely

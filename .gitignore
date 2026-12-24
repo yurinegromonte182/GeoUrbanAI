@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# QGIS / Qt generated & temp files
+*.pyc
+*.qm
+*.ui~
+*.bak
+.qgis_plugin_cache/
+
+# AI weights, models & large geospatial test data
+ai_engine/weights/*
+!ai_engine/weights/.gitkeep
+ai_engine/models/*.pt
+ai_engine/models/*.pth
+ai_engine/models/*.onnx
+ai_engine/models/*.safetensors
+*.tif
+*.tiff
+*.ovr
+*.gpkg
+*.gpkg-shm
+*.gpkg-wal
+
+# Secrets & environment
+.env
+.env.*
+*.key
+*.pem
+supabase_credentials.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
