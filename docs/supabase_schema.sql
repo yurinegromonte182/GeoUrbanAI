@@ -168,6 +168,11 @@ SELECT 'drenagem', id, municipio_id, codigo, ST_AsGeoJSON(geom)::jsonb,
        jsonb_build_object('codigo', codigo, 'stream_typ', stream_typ, 'network', network)
 FROM public.drenagem;
 
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT ON public.municipios, public.logradouros, public.quadras, public.lotes, public.curvas_nivel, public.drenagem, public.imagens TO anon, authenticated;
+GRANT INSERT, UPDATE, DELETE ON public.municipios, public.logradouros, public.quadras, public.lotes, public.curvas_nivel, public.drenagem, public.imagens, public.processamentos TO authenticated;
+GRANT SELECT ON public.processamentos TO authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
 GRANT SELECT ON public.vw_sigweb_camadas TO anon, authenticated;
 
 -- Município inicial de exemplo (Junco do Seridó - PB)
@@ -177,3 +182,10 @@ ON CONFLICT (codigo_ibge) DO NOTHING;
 
 -- Atualiza o cache da API PostgREST imediatamente
 NOTIFY pgrst, 'reload schema';
+
+-- Confirmação visual das tabelas criadas
+SELECT table_name
+FROM information_schema.tables
+WHERE table_schema = 'public'
+  AND table_name IN ('municipios', 'logradouros', 'quadras', 'lotes', 'curvas_nivel', 'drenagem', 'imagens', 'processamentos')
+ORDER BY table_name;
