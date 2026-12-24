@@ -186,8 +186,21 @@ def segment_batch(
     tiles = _resolve_input_tiles(input_path, max_tiles=max_tiles)
 
     import tempfile
+    import rasterio
     import torch
     from samgeo import SamGeo
+
+    max_dim = 2048
+    if not batch:
+        for tile_id, tile_path in tiles:
+            with rasterio.open(tile_path) as src:
+                if src.width > max_dim or src.height > max_dim:
+                    raise ValueError(
+                        f"O arquivo '{tile_path.name}' tem {src.width}x{src.height} px "
+                        f"(acima do limite de {max_dim}x{max_dim} px para a GPU). "
+                        "Execute primeiro '01 — Recortar Ortomosaico em Tiles' e "
+                        "selecione o arquivo 'tiles_manifest.json' gerado ou um tile individual."
+                    )
 
     resolved_device = (
         ("cuda" if torch.cuda.is_available() else "cpu")
