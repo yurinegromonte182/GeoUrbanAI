@@ -174,3 +174,6 @@ GRANT SELECT ON public.vw_sigweb_camadas TO anon, authenticated;
 INSERT INTO public.municipios (codigo_ibge, nome, uf, crs_padrao)
 VALUES ('2507804', 'Junco do Seridó', 'PB', 'EPSG:31984')
 ON CONFLICT (codigo_ibge) DO NOTHING;
+
+-- Atualiza o cache da API PostgREST imediatamente
+NOTIFY pgrst, 'reload schema';

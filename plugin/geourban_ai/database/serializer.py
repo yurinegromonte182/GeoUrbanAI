@@ -107,8 +107,8 @@ def layer_to_supabase_records(
                     "logradouro": attrs.get("logradouro") or "",
                     "origem": attrs.get("origem") or "",
                     "area_m2": attrs.get("area_m2"),
-                    "perimetro_m": attrs.get("perimetro_m"),
-                    "testada_est_m": attrs.get("testada_est_m"),
+                    "perimetro_m": attrs.get("perimetro_m") or attrs.get("perimetro_"),
+                    "testada_est_m": attrs.get("testada_est_m") or attrs.get("testada_es"),
                 }
             )
         elif table_name == "quadras":
