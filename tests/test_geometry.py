@@ -66,6 +66,21 @@ def test_generate_blocks_from_grid_roads() -> None:
     assert blocks_vl.featureCount() == 4
     assert corridor_vl.featureCount() >= 1
 
+    # Também sem perímetro (BOUNDARY=None): deve gerar exatamente as mesmas 4 quadras
+    # sem criar polígono de fundo externo gigante.
+    res_no_boundary = processing.run(
+        "geourban_ai:generate_blocks_from_roads",
+        {
+            "ROADS": roads,
+            "WIDTH_FIELD": "largura",
+            "DEFAULT_WIDTH": 10.0,
+            "SNAP_TOLERANCE": 1.0,
+            "MIN_BLOCK_AREA": 400.0,
+            "OUTPUT_BLOCKS": "memory:",
+        },
+    )
+    assert res_no_boundary["BLOCK_COUNT"] == 4
+
     areas = [feat["area_m2"] for feat in blocks_vl.getFeatures()]
     codes = [feat["codigo"] for feat in blocks_vl.getFeatures()]
     assert codes == ["Q0001", "Q0002", "Q0003", "Q0004"]

@@ -7,7 +7,6 @@ from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsFeature,
     QgsField,
-    QgsGeometry,
     QgsProcessingContext,
     QgsProcessingFeedback,
     QgsVectorLayer,
@@ -16,44 +15,74 @@ from qgis.PyQt.QtCore import QVariant
 
 from ..core.validation import ValidationError, validate_vector_layer
 from .geometry import clean_polygon_layer
-from .roads import build_road_corridor, reproject_vector_layer
+from .roads import (
+    build_road_corridor,
+    prepare_road_centerlines,
+    reproject_vector_layer,
+)
 
 
-def _build_study_boundary(
-    road_corridor: QgsVectorLayer,
-    boundary_layer: Optional[QgsVectorLayer],
-    margin_m: float = 25.0,
+def _polygonize_closed_blocks(
+    roads_layer: QgsVectorLayer,
+    snap_tolerance_m: float,
+    target_crs: Optional[QgsCoordinateReferenceSystem],
     context: Optional[QgsProcessingContext] = None,
     feedback: Optional[QgsProcessingFeedback] = None,
 ) -> QgsVectorLayer:
-    """Usa o perímetro urbano fornecido ou cria envoltória retangular da malha viária."""
-    if boundary_layer is not None:
-        validate_vector_layer(boundary_layer, require_projected=False)
-        reprojected = reproject_vector_layer(
-            boundary_layer,
-            road_corridor.crs(),
-            context=context,
-            feedback=feedback,
-        )
-        cleaned = clean_polygon_layer(
-            reprojected, min_area_m2=1.0, context=context, feedback=feedback
-        )
-        if cleaned.featureCount() == 0:
-            raise ValidationError("A camada de perímetro urbano não possui polígonos válidos.")
-        return cleaned
+    """Fecha exclusivamente os polígonos internos cercados por eixos viários."""
+    prepared = prepare_road_centerlines(
+        roads_layer=roads_layer,
+        snap_tolerance_m=snap_tolerance_m,
+        target_crs=target_crs,
+        context=context,
+        feedback=feedback,
+    )
+    split_res = processing.run(
+        "native:splitwithlines",
+        {"INPUT": prepared, "LINES": prepared, "OUTPUT": "memory:"},
+        context=context,
+        feedback=feedback,
+        is_child_algorithm=context is not None,
+    )
+    split_layer = split_res["OUTPUT"]
+    if isinstance(split_layer, str) and context is not None:
+        split_layer = context.getMapLayer(split_layer)
 
-    extent = road_corridor.extent()
-    if extent.isEmpty():
-        raise ValidationError("Extensão da caixa viária está vazia.")
+    poly_res = processing.run(
+        "native:polygonize",
+        {"INPUT": split_layer, "KEEP_FIELDS": False, "OUTPUT": "memory:"},
+        context=context,
+        feedback=feedback,
+        is_child_algorithm=context is not None,
+    )
+    poly_layer = poly_res["OUTPUT"]
+    if isinstance(poly_layer, str) and context is not None:
+        poly_layer = context.getMapLayer(poly_layer)
+    return poly_layer
 
-    buffered_rect = extent.buffered(margin_m)
-    boundary = QgsVectorLayer("Polygon", "study_boundary", "memory")
-    boundary.setCrs(road_corridor.crs())
-    feat = QgsFeature()
-    feat.setGeometry(QgsGeometry.fromRect(buffered_rect))
-    boundary.dataProvider().addFeatures([feat])
-    boundary.updateExtents()
-    return boundary
+
+def _prepare_boundary_polygons(
+    boundary_layer: QgsVectorLayer,
+    target_crs: QgsCoordinateReferenceSystem,
+    context: Optional[QgsProcessingContext] = None,
+    feedback: Optional[QgsProcessingFeedback] = None,
+) -> QgsVectorLayer:
+    """Valida, reprojeta e limpa o perímetro urbano fornecido."""
+    validate_vector_layer(boundary_layer, require_projected=False)
+    reprojected = reproject_vector_layer(
+        boundary_layer,
+        target_crs,
+        context=context,
+        feedback=feedback,
+    )
+    cleaned = clean_polygon_layer(
+        reprojected, min_area_m2=1.0, context=context, feedback=feedback
+    )
+    if cleaned.featureCount() == 0:
+        raise ValidationError(
+            "A camada de perímetro urbano não possui polígonos válidos."
+        )
+    return cleaned
 
 
 def generate_blocks_from_roads(
@@ -67,7 +96,7 @@ def generate_blocks_from_roads(
     context: Optional[QgsProcessingContext] = None,
     feedback: Optional[QgsProcessingFeedback] = None,
 ) -> Tuple[QgsVectorLayer, QgsVectorLayer]:
-    """Gera (quadras_layer, caixa_viaria_layer) via diferença topológica limpa."""
+    """Gera (quadras_layer, caixa_viaria_layer) via poligonização limpa da malha viária."""
     if min_block_area_m2 < 0:
         raise ValidationError("A área mínima de quadra não pode ser negativa.")
 
@@ -81,17 +110,26 @@ def generate_blocks_from_roads(
         feedback=feedback,
     )
 
-    study_boundary = _build_study_boundary(
-        road_corridor=road_corridor,
-        boundary_layer=boundary_layer,
-        context=context,
-        feedback=feedback,
-    )
+    if boundary_layer is not None:
+        base_polygons = _prepare_boundary_polygons(
+            boundary_layer=boundary_layer,
+            target_crs=road_corridor.crs(),
+            context=context,
+            feedback=feedback,
+        )
+    else:
+        base_polygons = _polygonize_closed_blocks(
+            roads_layer=roads_layer,
+            snap_tolerance_m=snap_tolerance_m,
+            target_crs=road_corridor.crs(),
+            context=context,
+            feedback=feedback,
+        )
 
     diff_result = processing.run(
         "native:difference",
         {
-            "INPUT": study_boundary,
+            "INPUT": base_polygons,
             "OVERLAY": road_corridor,
             "OUTPUT": "memory:",
         },
