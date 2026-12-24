@@ -86,8 +86,12 @@ def validate_vector_layer(
         )
 
 
-def validate_tile_params(tile_size: int, overlap: int) -> None:
-    """Valida dimensões de fatiamento e sobreposição em pixels."""
+def validate_tile_params(
+    tile_size: int,
+    overlap: int,
+    target_gsd: float = 0.0,
+) -> None:
+    """Valida dimensões de fatiamento, sobreposição e GSD alvo."""
     if tile_size < 64:
         raise ValidationError("O tamanho do tile deve ser de pelo menos 64 pixels.")
     if overlap < 0:
@@ -96,3 +100,5 @@ def validate_tile_params(tile_size: int, overlap: int) -> None:
         raise ValidationError(
             "A sobreposição (overlap) deve ser menor que o tamanho do tile."
         )
+    if target_gsd < 0:
+        raise ValidationError("O GSD alvo (m/px) não pode ser negativo.")

@@ -25,12 +25,13 @@ from ...core.validation import ValidationError, validate_raster_layer
 
 
 class TileOrthomosaicAlgorithm(QgsProcessingAlgorithm):
-    """Fatia um ortomosaico GeoTIFF em blocos com sobreposição e gera grade vetorial."""
+    """Fatia um ortomosaico GeoTIFF em blocos com sobreposição e GSD configurável."""
 
     INPUT = "INPUT"
     OUTPUT_DIR = "OUTPUT_DIR"
     TILE_SIZE = "TILE_SIZE"
     OVERLAP = "OVERLAP"
+    TARGET_GSD = "TARGET_GSD"
     SKIP_EMPTY = "SKIP_EMPTY"
     REQUIRE_PROJECTED_CRS = "REQUIRE_PROJECTED_CRS"
     OUTPUT_GRID = "OUTPUT_GRID"
@@ -58,8 +59,8 @@ class TileOrthomosaicAlgorithm(QgsProcessingAlgorithm):
         return self.tr(
             "Recorta um ortomosaico local (GeoTIFF) em blocos (tiles) com sobreposição "
             "para processamento de IA respeitando memória/VRAM.\n"
-            "Salva os arquivos .tif + tiles_manifest.json na pasta de saída e "
-            "gera uma camada vetorial com a grade dos blocos gerados."
+            "Opcionalmente reamostra para um GSD alvo em metros/pixel (ex.: 0.10 m/px "
+            "faz cada bloco de 1024 px cobrir ~102 x 102 m; use 0 para manter original)."
         )
 
     def initAlgorithm(self, config=None) -> None:
@@ -72,7 +73,7 @@ class TileOrthomosaicAlgorithm(QgsProcessingAlgorithm):
         self.addParameter(
             QgsProcessingParameterNumber(
                 self.TILE_SIZE,
-                self.tr("Tamanho do bloco (pixels)"),
+                self.tr("Tamanho do bloco de saída (pixels)"),
                 type=QgsProcessingParameterNumber.Integer,
                 defaultValue=1024,
                 minValue=64,
@@ -87,6 +88,16 @@ class TileOrthomosaicAlgorithm(QgsProcessingAlgorithm):
                 defaultValue=128,
                 minValue=0,
                 maxValue=1024,
+            )
+        )
+        self.addParameter(
+            QgsProcessingParameterNumber(
+                self.TARGET_GSD,
+                self.tr("GSD alvo em m/px (0 = manter resolução original)"),
+                type=QgsProcessingParameterNumber.Double,
+                defaultValue=0.10,
+                minValue=0.0,
+                maxValue=2.0,
             )
         )
         self.addParameter(
@@ -120,6 +131,7 @@ class TileOrthomosaicAlgorithm(QgsProcessingAlgorithm):
         raster_layer = self.parameterAsRasterLayer(parameters, self.INPUT, context)
         tile_size = self.parameterAsInt(parameters, self.TILE_SIZE, context)
         overlap = self.parameterAsInt(parameters, self.OVERLAP, context)
+        target_gsd = self.parameterAsDouble(parameters, self.TARGET_GSD, context)
         skip_empty = self.parameterAsBool(parameters, self.SKIP_EMPTY, context)
         require_projected = self.parameterAsBool(
             parameters, self.REQUIRE_PROJECTED_CRS, context
@@ -140,6 +152,7 @@ class TileOrthomosaicAlgorithm(QgsProcessingAlgorithm):
         fields.append(QgsField("col", QVariant.Int))
         fields.append(QgsField("width_px", QVariant.Int))
         fields.append(QgsField("height_px", QVariant.Int))
+        fields.append(QgsField("gsd_m", QVariant.Double))
         fields.append(QgsField("file_path", QVariant.String))
 
         sink, dest_id = self.parameterAsSink(
@@ -156,9 +169,10 @@ class TileOrthomosaicAlgorithm(QgsProcessingAlgorithm):
             )
 
         output_dir = Path(output_dir_str)
+        gsd_label = f"{target_gsd:.3f} m/px" if target_gsd > 0 else "original"
         feedback.pushInfo(
             f"Fatiando '{raster_path.name}' | CRS: {raster_layer.crs().authid()} | "
-            f"Tile: {tile_size}px | Overlap: {overlap}px"
+            f"Tile: {tile_size}px | Overlap: {overlap}px | GSD alvo: {gsd_label}"
         )
 
         def on_progress(percent: int, _msg: str) -> None:
@@ -170,6 +184,7 @@ class TileOrthomosaicAlgorithm(QgsProcessingAlgorithm):
                 output_dir=output_dir,
                 tile_size=tile_size,
                 overlap=overlap,
+                target_gsd=target_gsd,
                 skip_empty=skip_empty,
                 crs_authid=raster_layer.crs().authid(),
                 progress_callback=on_progress,
@@ -189,6 +204,7 @@ class TileOrthomosaicAlgorithm(QgsProcessingAlgorithm):
                     tile.col,
                     tile.width,
                     tile.height,
+                    tile.gsd_m,
                     tile.file_path,
                 ]
             )
