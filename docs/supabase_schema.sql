@@ -2,6 +2,7 @@
 -- Execute este script no SQL Editor do seu projeto Supabase.
 
 CREATE EXTENSION IF NOT EXISTS postgis;
+SET search_path TO public, extensions;
 
 -- 1. Municípios
 CREATE TABLE IF NOT EXISTS public.municipios (
