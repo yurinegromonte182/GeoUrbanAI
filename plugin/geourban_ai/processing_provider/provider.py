@@ -7,6 +7,7 @@ from .algorithms.download_osm_roads import DownloadOSMRoadsAlgorithm
 from .algorithms.generate_blocks import GenerateBlocksAlgorithm
 from .algorithms.generate_parcels import GenerateParcelsAlgorithm
 from .algorithms.segment_tiles import SegmentTilesAIAlgorithm
+from .algorithms.sync_supabase import SyncSupabaseAlgorithm
 from .algorithms.tile_orthomosaic import TileOrthomosaicAlgorithm
 
 
@@ -19,6 +20,7 @@ class GeoUrbanAIProvider(QgsProcessingProvider):
         self.addAlgorithm(SegmentTilesAIAlgorithm())
         self.addAlgorithm(GenerateBlocksAlgorithm())
         self.addAlgorithm(GenerateParcelsAlgorithm())
+        self.addAlgorithm(SyncSupabaseAlgorithm())
 
     def id(self) -> str:
         return PLUGIN_ID

@@ -29,4 +29,5 @@ def test_provider_registers_expected_algorithms() -> None:
         "segment_tiles_ai",
         "generate_blocks_from_roads",
         "generate_parcels_in_blocks",
+        "sync_supabase",
     }

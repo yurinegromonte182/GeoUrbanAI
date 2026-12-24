@@ -42,6 +42,7 @@ class GeoUrbanAIPlugin:
             ("02 — Segmentar Tiles com IA (SAMGeo)", self.open_ai_algorithm),
             ("03 — Gerar Quadras e Logradouros", self.open_blocks_algorithm),
             ("04 — Gerar Lotes dentro das Quadras", self.open_parcels_algorithm),
+            ("05 — Sincronizar Camada com Supabase", self.open_sync_supabase_algorithm),
         ]
         for label, callback in menu_specs:
             action = QAction(self.tr(label), self.iface.mainWindow())
@@ -81,3 +82,7 @@ class GeoUrbanAIPlugin:
     def open_parcels_algorithm(self) -> None:
         """Abre o diálogo de geração e subdivisão de lotes nas quadras."""
         processing.execAlgorithmDialog("geourban_ai:generate_parcels_in_blocks", {})
+
+    def open_sync_supabase_algorithm(self) -> None:
+        """Abre o diálogo de sincronização cadastral com Supabase."""
+        processing.execAlgorithmDialog("geourban_ai:sync_supabase", {})
