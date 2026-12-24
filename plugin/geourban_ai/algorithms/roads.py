@@ -291,16 +291,39 @@ def _resolve_half_width(
     return default_width_m / 2.0
 
 
-def build_road_corridor(
+def _detect_first_field(
+    layer: QgsVectorLayer,
+    candidates: Tuple[str, ...],
+    explicit: Optional[str] = None,
+) -> Optional[str]:
+    """Retorna o nome do campo explícito ou o primeiro existente entre os candidatos."""
+    existing = {f.name() for f in layer.fields()}
+    if explicit:
+        if explicit not in existing:
+            raise ValidationError(
+                f"Campo '{explicit}' não encontrado na camada '{layer.name()}'."
+            )
+        return explicit
+    lower_map = {name.lower(): name for name in existing}
+    for candidate in candidates:
+        if candidate in existing:
+            return candidate
+        if candidate.lower() in lower_map:
+            return lower_map[candidate.lower()]
+    return None
+
+
+def build_road_layers(
     roads_layer: QgsVectorLayer,
     default_width_m: float = 10.0,
     width_field: Optional[str] = None,
+    name_field: Optional[str] = None,
     snap_tolerance_m: float = 1.5,
     target_crs: Optional[QgsCoordinateReferenceSystem] = None,
     context: Optional[QgsProcessingContext] = None,
     feedback: Optional[QgsProcessingFeedback] = None,
-) -> QgsVectorLayer:
-    """Gera a caixa viária (polígono dissolvido) a partir dos eixos dos logradouros."""
+) -> Tuple[QgsVectorLayer, QgsVectorLayer]:
+    """Gera (logradouros_por_rua, mascara_viaria_dissolvida) preservando nomes OSM."""
     if default_width_m <= 0:
         raise ValidationError("A largura padrão da via deve ser maior que zero.")
 
@@ -312,21 +335,29 @@ def build_road_corridor(
         feedback=feedback,
     )
 
-    buffered_layer = QgsVectorLayer(
-        "Polygon", "road_corridor_parts", "memory"
-    )
-    buffered_layer.setCrs(prepared_roads.crs())
-    provider = buffered_layer.dataProvider()
-    provider.addAttributes([QgsField("largura_m", QVariant.Double)])
-    buffered_layer.updateFields()
-
     if width_field and width_field not in {f.name() for f in prepared_roads.fields()}:
         raise ValidationError(
             f"Campo de largura '{width_field}' não encontrado na camada de logradouros."
         )
 
-    buffered_features = []
-    for feat in prepared_roads.getFeatures():
+    resolved_name_field = _detect_first_field(
+        prepared_roads,
+        ("nome", "name", "nm_logra", "logradouro", "rua"),
+        explicit=name_field,
+    )
+    resolved_type_field = _detect_first_field(
+        prepared_roads,
+        ("tipo_via", "highway", "tipo"),
+    )
+    resolved_id_field = _detect_first_field(
+        prepared_roads,
+        ("osm_id", "id"),
+    )
+
+    grouped: Dict[str, Dict[str, Any]] = {}
+    all_poly_geoms = []
+
+    for idx, feat in enumerate(prepared_roads.getFeatures(), start=1):
         geom = feat.geometry()
         if geom is None or geom.isEmpty():
             continue
@@ -334,27 +365,132 @@ def build_road_corridor(
         poly_geom = geom.buffer(half_w, 8)
         if poly_geom is None or poly_geom.isEmpty():
             continue
-        out_feat = QgsFeature(buffered_layer.fields())
-        out_feat.setGeometry(poly_geom)
-        out_feat.setAttributes([round(half_w * 2.0, 2)])
-        buffered_features.append(out_feat)
 
-    if not buffered_features:
+        all_poly_geoms.append(poly_geom)
+
+        raw_name = feat[resolved_name_field] if resolved_name_field else None
+        nome = str(raw_name).strip() if raw_name not in (None, "") else ""
+        if nome.lower() in ("null", "none"):
+            nome = ""
+
+        raw_type = feat[resolved_type_field] if resolved_type_field else None
+        tipo_via = str(raw_type).strip() if raw_type not in (None, "") else ""
+        if tipo_via.lower() in ("null", "none"):
+            tipo_via = ""
+
+        raw_osm_id = feat[resolved_id_field] if resolved_id_field else None
+        osm_id = str(raw_osm_id).strip() if raw_osm_id not in (None, "") else ""
+
+        group_key = f"NAME::{nome.casefold()}" if nome else f"SEG::{idx}"
+        if group_key not in grouped:
+            grouped[group_key] = {
+                "nome": nome,
+                "tipo_via": tipo_via,
+                "widths": [round(half_w * 2.0, 2)],
+                "extensao_m": geom.length(),
+                "osm_ids": [osm_id] if osm_id else [],
+                "geoms": [poly_geom],
+            }
+        else:
+            entry = grouped[group_key]
+            entry["widths"].append(round(half_w * 2.0, 2))
+            entry["extensao_m"] += geom.length()
+            if not entry["tipo_via"] and tipo_via:
+                entry["tipo_via"] = tipo_via
+            if osm_id and osm_id not in entry["osm_ids"]:
+                entry["osm_ids"].append(osm_id)
+            entry["geoms"].append(poly_geom)
+
+    if not all_poly_geoms:
         raise ValidationError(
             "Nenhuma geometria válida encontrada na camada de logradouros."
         )
 
-    provider.addFeatures(buffered_features)
-    buffered_layer.updateExtents()
+    streets_layer = QgsVectorLayer("Polygon", "logradouros", "memory")
+    streets_layer.setCrs(prepared_roads.crs())
+    streets_provider = streets_layer.dataProvider()
+    streets_provider.addAttributes(
+        [
+            QgsField("logradouro_id", QVariant.Int),
+            QgsField("nome", QVariant.String),
+            QgsField("tipo_via", QVariant.String),
+            QgsField("largura_m", QVariant.Double),
+            QgsField("extensao_m", QVariant.Double),
+            QgsField("area_m2", QVariant.Double),
+            QgsField("osm_ids", QVariant.String),
+        ]
+    )
+    streets_layer.updateFields()
 
-    dissolved_result = processing.run(
-        "native:dissolve",
-        {"INPUT": buffered_layer, "FIELD": [], "SEPARATE_DISJOINT": False, "OUTPUT": "memory:"},
+    street_features = []
+    # Ordena com ruas nomeadas primeiro (alfabética) e depois trechos sem nome
+    ordered_entries = sorted(
+        grouped.values(),
+        key=lambda e: (0 if e["nome"] else 1, e["nome"].casefold()),
+    )
+    for lid, entry in enumerate(ordered_entries, start=1):
+        geoms = entry["geoms"]
+        merged_geom = geoms[0] if len(geoms) == 1 else QgsGeometry.unaryUnion(geoms)
+        if merged_geom is None or merged_geom.isEmpty():
+            continue
+        if not merged_geom.isGeosValid():
+            merged_geom = merged_geom.makeValid()
+        avg_width = round(sum(entry["widths"]) / len(entry["widths"]), 2)
+        out_feat = QgsFeature(streets_layer.fields())
+        out_feat.setGeometry(merged_geom)
+        out_feat.setAttributes(
+            [
+                lid,
+                entry["nome"],
+                entry["tipo_via"],
+                avg_width,
+                round(entry["extensao_m"], 2),
+                round(merged_geom.area(), 2),
+                ",".join(entry["osm_ids"])[:250],
+            ]
+        )
+        street_features.append(out_feat)
+
+    streets_provider.addFeatures(street_features)
+    streets_layer.updateExtents()
+
+    mask_geom = (
+        all_poly_geoms[0]
+        if len(all_poly_geoms) == 1
+        else QgsGeometry.unaryUnion(all_poly_geoms)
+    )
+    if not mask_geom.isGeosValid():
+        mask_geom = mask_geom.makeValid()
+
+    mask_layer = QgsVectorLayer("Polygon", "road_mask", "memory")
+    mask_layer.setCrs(prepared_roads.crs())
+    mask_feat = QgsFeature()
+    mask_feat.setGeometry(mask_geom)
+    mask_layer.dataProvider().addFeatures([mask_feat])
+    mask_layer.updateExtents()
+
+    return streets_layer, mask_layer
+
+
+def build_road_corridor(
+    roads_layer: QgsVectorLayer,
+    default_width_m: float = 10.0,
+    width_field: Optional[str] = None,
+    name_field: Optional[str] = None,
+    snap_tolerance_m: float = 1.5,
+    target_crs: Optional[QgsCoordinateReferenceSystem] = None,
+    context: Optional[QgsProcessingContext] = None,
+    feedback: Optional[QgsProcessingFeedback] = None,
+) -> QgsVectorLayer:
+    """Gera a camada de logradouros poligonizados com uma feição por rua."""
+    streets_layer, _mask_layer = build_road_layers(
+        roads_layer=roads_layer,
+        default_width_m=default_width_m,
+        width_field=width_field,
+        name_field=name_field,
+        snap_tolerance_m=snap_tolerance_m,
+        target_crs=target_crs,
         context=context,
         feedback=feedback,
-        is_child_algorithm=context is not None,
     )
-    out = dissolved_result["OUTPUT"]
-    if isinstance(out, str) and context is not None:
-        return context.getMapLayer(out)
-    return out
+    return streets_layer

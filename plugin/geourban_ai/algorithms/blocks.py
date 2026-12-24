@@ -16,7 +16,7 @@ from qgis.PyQt.QtCore import QVariant
 from ..core.validation import ValidationError, validate_vector_layer
 from .geometry import clean_polygon_layer
 from .roads import (
-    build_road_corridor,
+    build_road_layers,
     prepare_road_centerlines,
     reproject_vector_layer,
 )
@@ -90,20 +90,22 @@ def generate_blocks_from_roads(
     boundary_layer: Optional[QgsVectorLayer] = None,
     default_road_width_m: float = 10.0,
     width_field: Optional[str] = None,
+    name_field: Optional[str] = None,
     snap_tolerance_m: float = 1.5,
     min_block_area_m2: float = 400.0,
     target_crs: Optional[QgsCoordinateReferenceSystem] = None,
     context: Optional[QgsProcessingContext] = None,
     feedback: Optional[QgsProcessingFeedback] = None,
 ) -> Tuple[QgsVectorLayer, QgsVectorLayer]:
-    """Gera (quadras_layer, caixa_viaria_layer) via poligonização limpa da malha viária."""
+    """Gera (quadras_layer, logradouros_por_rua_layer) via poligonização limpa."""
     if min_block_area_m2 < 0:
         raise ValidationError("A área mínima de quadra não pode ser negativa.")
 
-    road_corridor = build_road_corridor(
+    streets_layer, road_mask = build_road_layers(
         roads_layer=roads_layer,
         default_width_m=default_road_width_m,
         width_field=width_field,
+        name_field=name_field,
         snap_tolerance_m=snap_tolerance_m,
         target_crs=target_crs,
         context=context,
@@ -113,7 +115,7 @@ def generate_blocks_from_roads(
     if boundary_layer is not None:
         base_polygons = _prepare_boundary_polygons(
             boundary_layer=boundary_layer,
-            target_crs=road_corridor.crs(),
+            target_crs=road_mask.crs(),
             context=context,
             feedback=feedback,
         )
@@ -121,7 +123,7 @@ def generate_blocks_from_roads(
         base_polygons = _polygonize_closed_blocks(
             roads_layer=roads_layer,
             snap_tolerance_m=snap_tolerance_m,
-            target_crs=road_corridor.crs(),
+            target_crs=road_mask.crs(),
             context=context,
             feedback=feedback,
         )
@@ -130,7 +132,7 @@ def generate_blocks_from_roads(
         "native:difference",
         {
             "INPUT": base_polygons,
-            "OVERLAY": road_corridor,
+            "OVERLAY": road_mask,
             "OUTPUT": "memory:",
         },
         context=context,
@@ -187,4 +189,4 @@ def generate_blocks_from_roads(
         provider.addFeatures(out_features)
     blocks_layer.updateExtents()
 
-    return blocks_layer, road_corridor
+    return blocks_layer, streets_layer

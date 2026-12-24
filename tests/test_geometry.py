@@ -13,25 +13,30 @@ def test_generate_blocks_from_grid_roads() -> None:
     import processing
     from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsVectorLayer
 
-    roads = QgsVectorLayer("LineString?crs=EPSG:31984&field=largura:double", "vias", "memory")
+    roads = QgsVectorLayer(
+        "LineString?crs=EPSG:31984&field=nome:string&field=largura:double",
+        "vias",
+        "memory",
+    )
     provider = roads.dataProvider()
 
     # 3 ruas horizontais + 3 ruas verticais formando um grid 2x2 de quadras (cada célula 100x100m)
     lines = [
-        ([(0, 0), (200, 0)], 10.0),
-        ([(0, 100), (200, 100)], 10.0),
-        ([(0, 200), (200, 200)], 10.0),
-        ([(0, 0), (0, 200)], 10.0),
-        ([(100, 0), (100, 200)], 10.0),
-        ([(200, 0), (200, 200)], 10.0),
+        ([(0, 0), (100, 0)], "Rua A", 10.0),
+        ([(100, 0), (200, 0)], "Rua A", 10.0),
+        ([(0, 100), (200, 100)], "Rua B", 10.0),
+        ([(0, 200), (200, 200)], "Rua C", 10.0),
+        ([(0, 0), (0, 200)], "", 10.0),
+        ([(100, 0), (100, 200)], "Av. Central", 10.0),
+        ([(200, 0), (200, 200)], "", 10.0),
     ]
     feats = []
-    for coords, width in lines:
+    for coords, name, width in lines:
         feat = QgsFeature(roads.fields())
         feat.setGeometry(
             QgsGeometry.fromPolylineXY([QgsPointXY(x, y) for x, y in coords])
         )
-        feat.setAttributes([width])
+        feat.setAttributes([name, width])
         feats.append(feat)
     provider.addFeatures(feats)
     roads.updateExtents()
@@ -64,7 +69,12 @@ def test_generate_blocks_from_grid_roads() -> None:
     corridor_vl = res["OUTPUT_ROAD_CORRIDOR"]
     assert res["BLOCK_COUNT"] == 4
     assert blocks_vl.featureCount() == 4
-    assert corridor_vl.featureCount() >= 1
+    # 4 ruas nomeadas ("Rua A" agrupada de 2 trechos, "Rua B", "Rua C", "Av. Central") + 2 trechos sem nome = 6 feições
+    assert corridor_vl.featureCount() == 6
+    street_names = [feat["nome"] for feat in corridor_vl.getFeatures()]
+    assert "Rua A" in street_names
+    assert "Av. Central" in street_names
+    assert street_names.count("") == 2
 
     # Também sem perímetro (BOUNDARY=None): deve gerar exatamente as mesmas 4 quadras
     # sem criar polígono de fundo externo gigante.

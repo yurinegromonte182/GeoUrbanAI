@@ -1,4 +1,4 @@
-"""Algoritmo Processing para geração de caixa viária e quadras a partir de logradouros."""
+"""Algoritmo Processing para geração de quadras e logradouros poligonizados por rua."""
 
 from qgis.core import (
     QgsFeatureSink,
@@ -19,10 +19,11 @@ from ...core.validation import ValidationError
 
 
 class GenerateBlocksAlgorithm(QgsProcessingAlgorithm):
-    """Gera caixa viária e quadras fechadas a partir dos eixos dos logradouros."""
+    """Gera logradouros por feição (com nome do OSM) e quadras fechadas."""
 
     ROADS = "ROADS"
     BOUNDARY = "BOUNDARY"
+    NAME_FIELD = "NAME_FIELD"
     WIDTH_FIELD = "WIDTH_FIELD"
     DEFAULT_WIDTH = "DEFAULT_WIDTH"
     SNAP_TOLERANCE = "SNAP_TOLERANCE"
@@ -42,7 +43,7 @@ class GenerateBlocksAlgorithm(QgsProcessingAlgorithm):
         return "generate_blocks_from_roads"
 
     def displayName(self) -> str:
-        return self.tr("03 — Gerar Quadras e Caixa Viária a partir de Logradouros")
+        return self.tr("03 — Gerar Quadras e Logradouros (por rua)")
 
     def group(self) -> str:
         return self.tr("03 - Logradouros, Quadras e Lotes")
@@ -52,13 +53,11 @@ class GenerateBlocksAlgorithm(QgsProcessingAlgorithm):
 
     def shortHelpString(self) -> str:
         return self.tr(
-            "Constrói automaticamente a caixa viária (largura das ruas) e fecha as quadras "
-            "urbanas com topologia limpa a partir dos eixos de logradouros.\n"
-            "• Eixos de logradouros: aceita eixos do OpenStreetMap ou traçados no QGIS.\n"
-            "• Perímetro urbano (opcional): delimita a área de fechamento; se omitido, "
-            "usa a envoltória da malha viária.\n"
-            "• Dica: se os eixos estiverem em EPSG:4326 (graus), informe o CRS projetado "
-            "(ex.: EPSG:31984) ou forneça um perímetro já projetado."
+            "Gera as quadras fechadas e a camada poligonal de logradouros com uma feição "
+            "por rua/trecho (preservando nome, tipo_via, osm_ids, largura_m e extensão).\n"
+            "• Ruas com mesmo nome são agrupadas em uma única feição nomeada.\n"
+            "• Trechos sem nome no OSM permanecem como feições separadas para você nomear.\n"
+            "• Perímetro urbano (opcional): deixe vazio para fechar apenas quadras cercadas por ruas."
         )
 
     def initAlgorithm(self, config=None) -> None:
@@ -79,6 +78,15 @@ class GenerateBlocksAlgorithm(QgsProcessingAlgorithm):
         )
         self.addParameter(
             QgsProcessingParameterField(
+                self.NAME_FIELD,
+                self.tr("Campo com nome do logradouro (opcional; auto-detecta 'nome')"),
+                parentLayerParameterName=self.ROADS,
+                type=QgsProcessingParameterField.String,
+                optional=True,
+            )
+        )
+        self.addParameter(
+            QgsProcessingParameterField(
                 self.WIDTH_FIELD,
                 self.tr("Campo com largura da via em metros (opcional)"),
                 parentLayerParameterName=self.ROADS,
@@ -91,7 +99,7 @@ class GenerateBlocksAlgorithm(QgsProcessingAlgorithm):
                 self.DEFAULT_WIDTH,
                 self.tr("Largura padrão da via (metros)"),
                 type=QgsProcessingParameterNumber.Double,
-                defaultValue=10.0,
+                defaultValue=8.0,
                 minValue=1.0,
                 maxValue=100.0,
             )
@@ -132,7 +140,7 @@ class GenerateBlocksAlgorithm(QgsProcessingAlgorithm):
         self.addParameter(
             QgsProcessingParameterFeatureSink(
                 self.OUTPUT_ROAD_CORRIDOR,
-                self.tr("Caixa viária / Logradouros poligonizados (opcional)"),
+                self.tr("Logradouros poligonizados por rua (opcional)"),
                 optional=True,
             )
         )
@@ -145,6 +153,8 @@ class GenerateBlocksAlgorithm(QgsProcessingAlgorithm):
             )
 
         boundary_layer = self.parameterAsVectorLayer(parameters, self.BOUNDARY, context)
+        name_fields = self.parameterAsStrings(parameters, self.NAME_FIELD, context)
+        name_field = name_fields[0] if name_fields else None
         width_fields = self.parameterAsStrings(parameters, self.WIDTH_FIELD, context)
         width_field = width_fields[0] if width_fields else None
         default_width = self.parameterAsDouble(parameters, self.DEFAULT_WIDTH, context)
@@ -160,16 +170,17 @@ class GenerateBlocksAlgorithm(QgsProcessingAlgorithm):
             target_crs = None
 
         feedback.pushInfo(
-            f"Gerando quadras | Largura padrão: {default_width:.1f} m | "
+            f"Gerando quadras e logradouros | Largura padrão: {default_width:.1f} m | "
             f"Snap: {snap_tolerance:.1f} m | Área mín. quadra: {min_block_area:.1f} m²"
         )
 
         try:
-            blocks_layer, road_corridor_layer = generate_blocks_from_roads(
+            blocks_layer, streets_layer = generate_blocks_from_roads(
                 roads_layer=roads_layer,
                 boundary_layer=boundary_layer,
                 default_road_width_m=default_width,
                 width_field=width_field,
+                name_field=name_field,
                 snap_tolerance_m=snap_tolerance,
                 min_block_area_m2=min_block_area,
                 target_crs=target_crs,
@@ -201,22 +212,24 @@ class GenerateBlocksAlgorithm(QgsProcessingAlgorithm):
                 parameters,
                 self.OUTPUT_ROAD_CORRIDOR,
                 context,
-                road_corridor_layer.fields(),
+                streets_layer.fields(),
                 QgsWkbTypes.Polygon,
-                road_corridor_layer.crs(),
+                streets_layer.crs(),
             )
             if corridor_sink is not None:
-                for feat in road_corridor_layer.getFeatures():
+                for feat in streets_layer.getFeatures():
                     corridor_sink.addFeature(feat, QgsFeatureSink.FastInsert)
 
         feedback.pushInfo(
-            f"Concluído: {blocks_layer.featureCount()} quadra(s) fechada(s) "
-            f"em {blocks_layer.crs().authid()}."
+            f"Concluído: {blocks_layer.featureCount()} quadra(s) fechada(s) e "
+            f"{streets_layer.featureCount()} feição(ões) de logradouro em "
+            f"{blocks_layer.crs().authid()}."
         )
 
         results = {
             self.OUTPUT_BLOCKS: blocks_dest,
             "BLOCK_COUNT": blocks_layer.featureCount(),
+            "STREET_COUNT": streets_layer.featureCount(),
         }
         if corridor_dest is not None:
             results[self.OUTPUT_ROAD_CORRIDOR] = corridor_dest

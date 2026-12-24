@@ -36,50 +36,18 @@ class GeoUrbanAIPlugin:
         """Inicializa provedor, ações de menu e barra de ferramentas."""
         self.initProcessing()
 
-        test_action = QAction(
-            self.tr("Teste 01 — Copiar Camada para GeoPackage"),
-            self.iface.mainWindow(),
-        )
-        test_action.triggered.connect(self.open_test_algorithm)
-        self.iface.addPluginToMenu(PLUGIN_MENU_NAME, test_action)
-        self.iface.addToolBarIcon(test_action)
-        self.actions.append(test_action)
-
-        tile_action = QAction(
-            self.tr("01 — Recortar Ortomosaico em Tiles"),
-            self.iface.mainWindow(),
-        )
-        tile_action.triggered.connect(self.open_tile_algorithm)
-        self.iface.addPluginToMenu(PLUGIN_MENU_NAME, tile_action)
-        self.iface.addToolBarIcon(tile_action)
-        self.actions.append(tile_action)
-
-        ai_action = QAction(
-            self.tr("02 — Segmentar Tiles com IA (SAMGeo)"),
-            self.iface.mainWindow(),
-        )
-        ai_action.triggered.connect(self.open_ai_algorithm)
-        self.iface.addPluginToMenu(PLUGIN_MENU_NAME, ai_action)
-        self.iface.addToolBarIcon(ai_action)
-        self.actions.append(ai_action)
-
-        osm_action = QAction(
-            self.tr("00 — Baixar Eixos de Logradouros (OSM)"),
-            self.iface.mainWindow(),
-        )
-        osm_action.triggered.connect(self.open_osm_roads_algorithm)
-        self.iface.addPluginToMenu(PLUGIN_MENU_NAME, osm_action)
-        self.iface.addToolBarIcon(osm_action)
-        self.actions.append(osm_action)
-
-        blocks_action = QAction(
-            self.tr("03 — Gerar Quadras a partir de Logradouros"),
-            self.iface.mainWindow(),
-        )
-        blocks_action.triggered.connect(self.open_blocks_algorithm)
-        self.iface.addPluginToMenu(PLUGIN_MENU_NAME, blocks_action)
-        self.iface.addToolBarIcon(blocks_action)
-        self.actions.append(blocks_action)
+        menu_specs = [
+            ("00 — Baixar Eixos de Logradouros (OSM)", self.open_osm_roads_algorithm),
+            ("01 — Recortar Ortomosaico em Tiles", self.open_tile_algorithm),
+            ("02 — Segmentar Tiles com IA (SAMGeo)", self.open_ai_algorithm),
+            ("03 — Gerar Quadras e Logradouros", self.open_blocks_algorithm),
+        ]
+        for label, callback in menu_specs:
+            action = QAction(self.tr(label), self.iface.mainWindow())
+            action.triggered.connect(callback)
+            self.iface.addPluginToMenu(PLUGIN_MENU_NAME, action)
+            self.iface.addToolBarIcon(action)
+            self.actions.append(action)
 
     def unload(self) -> None:
         """Remove ações da interface e desregistra o Processing Provider."""
@@ -93,9 +61,9 @@ class GeoUrbanAIPlugin:
             self.provider = None
             log_info(f"Processing Provider '{PLUGIN_NAME}' removido.")
 
-    def open_test_algorithm(self) -> None:
-        """Abre o diálogo do algoritmo de teste inicial no Processing."""
-        processing.execAlgorithmDialog("geourban_ai:test_copy_vector", {})
+    def open_osm_roads_algorithm(self) -> None:
+        """Abre o diálogo para baixar eixos viários do OSM via Overpass."""
+        processing.execAlgorithmDialog("geourban_ai:download_osm_roads", {})
 
     def open_tile_algorithm(self) -> None:
         """Abre o diálogo do algoritmo de recorte em tiles no Processing."""
@@ -105,10 +73,6 @@ class GeoUrbanAIPlugin:
         """Abre o diálogo de segmentação com IA no Processing."""
         processing.execAlgorithmDialog("geourban_ai:segment_tiles_ai", {})
 
-    def open_osm_roads_algorithm(self) -> None:
-        """Abre o diálogo para baixar eixos viários do OSM via Overpass."""
-        processing.execAlgorithmDialog("geourban_ai:download_osm_roads", {})
-
     def open_blocks_algorithm(self) -> None:
-        """Abre o diálogo de geração de quadras e caixa viária."""
+        """Abre o diálogo de geração de quadras e logradouros."""
         processing.execAlgorithmDialog("geourban_ai:generate_blocks_from_roads", {})
