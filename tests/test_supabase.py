@@ -44,3 +44,11 @@ def test_layer_to_supabase_records_reprojects_and_maps_fields() -> None:
     assert row["geom"].startswith("SRID=4326;Polygon")
     # Verifica que coordenada UTM foi reprojetada para graus (~ -36.7, -6.9)
     assert "-36." in row["geom"]
+
+
+def test_normalize_supabase_url_strips_rest_and_dashboard_paths() -> None:
+    from geourban_ai.database.auth import normalize_supabase_url
+
+    assert normalize_supabase_url("https://abc123.supabase.co/rest/v1/") == "https://abc123.supabase.co"
+    assert normalize_supabase_url("https://supabase.com/dashboard/project/abc123/editor") == "https://abc123.supabase.co"
+    assert normalize_supabase_url("abc123.supabase.co") == "https://abc123.supabase.co"

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import json
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 
@@ -20,6 +21,34 @@ class SupabaseSession:
     user_email: str = ""
 
 
+def normalize_supabase_url(raw_url: str) -> str:
+    """Extrai a URL raiz do projeto Supabase (ex.: https://xyz.supabase.co)."""
+    cleaned = raw_url.strip().rstrip("/")
+    if not cleaned:
+        raise SupabaseAuthError("Informe a URL do projeto Supabase (https://xxxx.supabase.co).")
+
+    if "://" not in cleaned:
+        cleaned = f"https://{cleaned}"
+
+    parsed = urlparse(cleaned)
+    host = (parsed.netloc or "").strip()
+    if not host:
+        raise SupabaseAuthError(f"URL do Supabase inválida: '{raw_url}'.")
+
+    if "supabase.com" in host and "/project/" in parsed.path:
+        parts = [p for p in parsed.path.split("/") if p]
+        try:
+            ref = parts[parts.index("project") + 1]
+            return f"https://{ref}.supabase.co"
+        except (ValueError, IndexError):
+            raise SupabaseAuthError(
+                "Você colou a URL do painel (supabase.com/dashboard). "
+                "Use a Project URL da API em Settings → Data API (ex.: https://seu-id.supabase.co)."
+            )
+
+    return f"{parsed.scheme}://{host}"
+
+
 def sign_in_with_password(
     supabase_url: str,
     anon_key: str,
@@ -28,9 +57,9 @@ def sign_in_with_password(
     timeout_s: int = 20,
 ) -> SupabaseSession:
     """Autentica um usuário no Supabase Auth (email/senha) e retorna JWT."""
-    base_url = supabase_url.strip().rstrip("/")
-    if not base_url or not anon_key.strip():
-        raise SupabaseAuthError("URL e chave pública (anon) do Supabase são obrigatórias.")
+    base_url = normalize_supabase_url(supabase_url)
+    if not anon_key.strip():
+        raise SupabaseAuthError("A chave pública (anon) do Supabase é obrigatória.")
     if not email.strip() or not password:
         raise SupabaseAuthError("Informe e-mail e senha de usuário Supabase.")
 
