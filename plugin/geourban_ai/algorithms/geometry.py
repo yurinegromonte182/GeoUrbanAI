@@ -86,8 +86,8 @@ def filter_polygons_by_area(
     min_area_m2: float,
 ) -> QgsVectorLayer:
     """Remove geometrias vazias, inválidas e polígonos menores que min_area_m2."""
-    crs_authid = layer.crs().authid()
-    out_layer = QgsVectorLayer(f"Polygon?crs={crs_authid}", "filtered_polygons", "memory")
+    out_layer = QgsVectorLayer("Polygon", "filtered_polygons", "memory")
+    out_layer.setCrs(layer.crs())
     provider = out_layer.dataProvider()
     provider.addAttributes(list(layer.fields()))
     out_layer.updateFields()

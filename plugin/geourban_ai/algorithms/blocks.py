@@ -47,9 +47,8 @@ def _build_study_boundary(
         raise ValidationError("Extensão da caixa viária está vazia.")
 
     buffered_rect = extent.buffered(margin_m)
-    boundary = QgsVectorLayer(
-        f"Polygon?crs={road_corridor.crs().authid()}", "study_boundary", "memory"
-    )
+    boundary = QgsVectorLayer("Polygon", "study_boundary", "memory")
+    boundary.setCrs(road_corridor.crs())
     feat = QgsFeature()
     feat.setGeometry(QgsGeometry.fromRect(buffered_rect))
     boundary.dataProvider().addFeatures([feat])
@@ -119,8 +118,8 @@ def generate_blocks_from_roads(
         features_with_pos.append((-centroid.y(), centroid.x(), geom))
     features_with_pos.sort(key=lambda item: (round(item[0], 1), round(item[1], 1)))
 
-    crs_authid = cleaned_blocks.crs().authid()
-    blocks_layer = QgsVectorLayer(f"Polygon?crs={crs_authid}", "quadras", "memory")
+    blocks_layer = QgsVectorLayer("Polygon", "quadras", "memory")
+    blocks_layer.setCrs(cleaned_blocks.crs())
     provider = blocks_layer.dataProvider()
     provider.addAttributes(
         [

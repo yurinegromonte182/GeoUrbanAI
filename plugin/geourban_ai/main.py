@@ -63,6 +63,15 @@ class GeoUrbanAIPlugin:
         self.iface.addToolBarIcon(ai_action)
         self.actions.append(ai_action)
 
+        osm_action = QAction(
+            self.tr("00 — Baixar Eixos de Logradouros (OSM)"),
+            self.iface.mainWindow(),
+        )
+        osm_action.triggered.connect(self.open_osm_roads_algorithm)
+        self.iface.addPluginToMenu(PLUGIN_MENU_NAME, osm_action)
+        self.iface.addToolBarIcon(osm_action)
+        self.actions.append(osm_action)
+
         blocks_action = QAction(
             self.tr("03 — Gerar Quadras a partir de Logradouros"),
             self.iface.mainWindow(),
@@ -95,6 +104,10 @@ class GeoUrbanAIPlugin:
     def open_ai_algorithm(self) -> None:
         """Abre o diálogo de segmentação com IA no Processing."""
         processing.execAlgorithmDialog("geourban_ai:segment_tiles_ai", {})
+
+    def open_osm_roads_algorithm(self) -> None:
+        """Abre o diálogo para baixar eixos viários do OSM via Overpass."""
+        processing.execAlgorithmDialog("geourban_ai:download_osm_roads", {})
 
     def open_blocks_algorithm(self) -> None:
         """Abre o diálogo de geração de quadras e caixa viária."""

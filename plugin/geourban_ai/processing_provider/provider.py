@@ -3,6 +3,7 @@
 from qgis.core import QgsProcessingProvider
 
 from ..core.config import PLUGIN_ID, PLUGIN_NAME
+from .algorithms.download_osm_roads import DownloadOSMRoadsAlgorithm
 from .algorithms.generate_blocks import GenerateBlocksAlgorithm
 from .algorithms.segment_tiles import SegmentTilesAIAlgorithm
 from .algorithms.test_copy_vector import TestCopyVectorAlgorithm
@@ -16,6 +17,7 @@ class GeoUrbanAIProvider(QgsProcessingProvider):
         self.addAlgorithm(TestCopyVectorAlgorithm())
         self.addAlgorithm(TileOrthomosaicAlgorithm())
         self.addAlgorithm(SegmentTilesAIAlgorithm())
+        self.addAlgorithm(DownloadOSMRoadsAlgorithm())
         self.addAlgorithm(GenerateBlocksAlgorithm())
 
     def id(self) -> str:
