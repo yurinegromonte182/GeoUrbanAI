@@ -63,6 +63,15 @@ class GeoUrbanAIPlugin:
         self.iface.addToolBarIcon(ai_action)
         self.actions.append(ai_action)
 
+        blocks_action = QAction(
+            self.tr("03 — Gerar Quadras a partir de Logradouros"),
+            self.iface.mainWindow(),
+        )
+        blocks_action.triggered.connect(self.open_blocks_algorithm)
+        self.iface.addPluginToMenu(PLUGIN_MENU_NAME, blocks_action)
+        self.iface.addToolBarIcon(blocks_action)
+        self.actions.append(blocks_action)
+
     def unload(self) -> None:
         """Remove ações da interface e desregistra o Processing Provider."""
         for action in self.actions:
@@ -86,3 +95,7 @@ class GeoUrbanAIPlugin:
     def open_ai_algorithm(self) -> None:
         """Abre o diálogo de segmentação com IA no Processing."""
         processing.execAlgorithmDialog("geourban_ai:segment_tiles_ai", {})
+
+    def open_blocks_algorithm(self) -> None:
+        """Abre o diálogo de geração de quadras e caixa viária."""
+        processing.execAlgorithmDialog("geourban_ai:generate_blocks_from_roads", {})

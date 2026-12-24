@@ -23,7 +23,7 @@ class SegmentTilesAIAlgorithm(QgsProcessingAlgorithm):
     INPUT_SOURCE = "INPUT_SOURCE"
     EXTRACTION_MODE = "EXTRACTION_MODE"
     MODEL_TYPE = "MODEL_TYPE"
-    MIN_SIZE = "MIN_SIZE"
+    MIN_AREA_M2 = "MIN_AREA_M2"
     SIMPLIFY_TOL = "SIMPLIFY_TOL"
     MAX_TILES = "MAX_TILES"
     MASKS_DIR = "MASKS_DIR"
@@ -31,7 +31,7 @@ class SegmentTilesAIAlgorithm(QgsProcessingAlgorithm):
 
     MODE_LABELS = [
         "Quadra e Lote (polígonos de terreno e edificações)",
-        "Logradouro (vias e faixas alongadas)",
+        "Logradouro (faixas alongadas — experimental; use o Algoritmo 03 para eixos)",
         "Segmentação Geral (todos os objetos)",
     ]
     MODEL_CHOICES = ["vit_b", "vit_l", "vit_h"]
@@ -63,9 +63,10 @@ class SegmentTilesAIAlgorithm(QgsProcessingAlgorithm):
     def shortHelpString(self) -> str:
         return self.tr(
             "Executa segmentação georreferenciada no ambiente isolado ai_engine (CUDA/GPU).\n"
-            "• Entrada: selecione um único tile (.tif) ou o arquivo tiles_manifest.json gerado na etapa 01.\n"
-            "• Alvo de extração: escolha entre 'Quadra e Lote', 'Logradouro' ou 'Segmentação Geral'.\n"
-            "• Dica: use 'Máximo de tiles' (ex.: 5) para validar os parâmetros antes de rodar toda a cidade."
+            "• Entrada: selecione 1 tile (.tif) ou o arquivo tiles_manifest.json gerado na etapa 01.\n"
+            "• Área mínima em m²: convertida automaticamente para pixels conforme o GSD do tile "
+            "(ex.: 25 m² elimina carros e ruídos menores).\n"
+            "• Máximo de tiles: padrão 3 para testes rápidos antes de processar a cidade inteira."
         )
 
     def initAlgorithm(self, config=None) -> None:
@@ -95,12 +96,12 @@ class SegmentTilesAIAlgorithm(QgsProcessingAlgorithm):
         )
         self.addParameter(
             QgsProcessingParameterNumber(
-                self.MIN_SIZE,
-                self.tr("Área mínima do objeto (pixels)"),
-                type=QgsProcessingParameterNumber.Integer,
-                defaultValue=120,
-                minValue=10,
-                maxValue=50000,
+                self.MIN_AREA_M2,
+                self.tr("Área mínima do objeto (m²)"),
+                type=QgsProcessingParameterNumber.Double,
+                defaultValue=25.0,
+                minValue=1.0,
+                maxValue=10000.0,
             )
         )
         self.addParameter(
@@ -116,9 +117,9 @@ class SegmentTilesAIAlgorithm(QgsProcessingAlgorithm):
         self.addParameter(
             QgsProcessingParameterNumber(
                 self.MAX_TILES,
-                self.tr("Máximo de tiles a processar (0 = todos)"),
+                self.tr("Máximo de tiles a processar (0 = todos; padrão 3 para teste)"),
                 type=QgsProcessingParameterNumber.Integer,
-                defaultValue=0,
+                defaultValue=3,
                 minValue=0,
                 maxValue=100000,
             )
@@ -140,7 +141,7 @@ class SegmentTilesAIAlgorithm(QgsProcessingAlgorithm):
         input_str = self.parameterAsFile(parameters, self.INPUT_SOURCE, context)
         mode_idx = self.parameterAsEnum(parameters, self.EXTRACTION_MODE, context)
         model_idx = self.parameterAsEnum(parameters, self.MODEL_TYPE, context)
-        min_size = self.parameterAsInt(parameters, self.MIN_SIZE, context)
+        min_area_m2 = self.parameterAsDouble(parameters, self.MIN_AREA_M2, context)
         simplify_tol = self.parameterAsDouble(parameters, self.SIMPLIFY_TOL, context)
         max_tiles = self.parameterAsInt(parameters, self.MAX_TILES, context)
         masks_dir_str = self.parameterAsString(parameters, self.MASKS_DIR, context)
@@ -160,7 +161,8 @@ class SegmentTilesAIAlgorithm(QgsProcessingAlgorithm):
         vector_path = Path(output_vector_str)
 
         feedback.pushInfo(
-            f"Iniciando IA | Entrada: '{input_path.name}' | Alvo: {mode} | Modelo: {model_type}"
+            f"Iniciando IA | Entrada: '{input_path.name}' | Alvo: {mode} | "
+            f"Modelo: {model_type} | Área mín.: {min_area_m2:.1f} m² | Max tiles: {max_tiles}"
         )
 
         def on_progress(percent: int, message: str) -> None:
@@ -175,7 +177,7 @@ class SegmentTilesAIAlgorithm(QgsProcessingAlgorithm):
                 vector_output_path=vector_path,
                 mode=mode,
                 model_type=model_type,
-                min_size=min_size,
+                min_area_m2=min_area_m2,
                 simplify_tolerance=simplify_tol,
                 max_tiles=max_tiles,
                 progress_callback=on_progress,

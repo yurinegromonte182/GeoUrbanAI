@@ -1,1 +1,73 @@
-"""Testes de validação topológica e correção geométrica (Fase 4)."""
+"""Testes de validação topológica, caixa viária e fechamento de quadras."""
+
+from pathlib import Path
+import sys
+
+PLUGIN_PARENT = Path(__file__).resolve().parent.parent / "plugin"
+if str(PLUGIN_PARENT) not in sys.path:
+    sys.path.insert(0, str(PLUGIN_PARENT))
+
+
+def test_generate_blocks_from_grid_roads() -> None:
+    """Valida geração de 4 quadras fechadas a partir de uma malha viária 3x3."""
+    import processing
+    from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsVectorLayer
+
+    roads = QgsVectorLayer("LineString?crs=EPSG:31984&field=largura:double", "vias", "memory")
+    provider = roads.dataProvider()
+
+    # 3 ruas horizontais + 3 ruas verticais formando um grid 2x2 de quadras (cada célula 100x100m)
+    lines = [
+        ([(0, 0), (200, 0)], 10.0),
+        ([(0, 100), (200, 100)], 10.0),
+        ([(0, 200), (200, 200)], 10.0),
+        ([(0, 0), (0, 200)], 10.0),
+        ([(100, 0), (100, 200)], 10.0),
+        ([(200, 0), (200, 200)], 10.0),
+    ]
+    feats = []
+    for coords, width in lines:
+        feat = QgsFeature(roads.fields())
+        feat.setGeometry(
+            QgsGeometry.fromPolylineXY([QgsPointXY(x, y) for x, y in coords])
+        )
+        feat.setAttributes([width])
+        feats.append(feat)
+    provider.addFeatures(feats)
+    roads.updateExtents()
+
+    boundary = QgsVectorLayer("Polygon?crs=EPSG:31984", "perimetro", "memory")
+    b_feat = QgsFeature()
+    b_feat.setGeometry(
+        QgsGeometry.fromPolygonXY(
+            [[QgsPointXY(-5, -5), QgsPointXY(205, -5), QgsPointXY(205, 205), QgsPointXY(-5, 205), QgsPointXY(-5, -5)]]
+        )
+    )
+    boundary.dataProvider().addFeatures([b_feat])
+    boundary.updateExtents()
+
+    res = processing.run(
+        "geourban_ai:generate_blocks_from_roads",
+        {
+            "ROADS": roads,
+            "BOUNDARY": boundary,
+            "WIDTH_FIELD": "largura",
+            "DEFAULT_WIDTH": 10.0,
+            "SNAP_TOLERANCE": 1.0,
+            "MIN_BLOCK_AREA": 400.0,
+            "OUTPUT_BLOCKS": "memory:",
+            "OUTPUT_ROAD_CORRIDOR": "memory:",
+        },
+    )
+
+    blocks_vl = res["OUTPUT_BLOCKS"]
+    corridor_vl = res["OUTPUT_ROAD_CORRIDOR"]
+    assert res["BLOCK_COUNT"] == 4
+    assert blocks_vl.featureCount() == 4
+    assert corridor_vl.featureCount() >= 1
+
+    areas = [feat["area_m2"] for feat in blocks_vl.getFeatures()]
+    codes = [feat["codigo"] for feat in blocks_vl.getFeatures()]
+    assert codes == ["Q0001", "Q0002", "Q0003", "Q0004"]
+    # Cada célula de 100x100m menos 5m de cada lado -> 90x90 = 8100 m²
+    assert all(8000.0 <= area <= 8200.0 for area in areas), areas

@@ -6,6 +6,7 @@ com o plugin QGIS via CLI, eventos JSON de progresso e arquivos georreferenciado
 
 import argparse
 import json
+import math
 from pathlib import Path
 import sys
 import time
@@ -45,10 +46,26 @@ def get_environment_info() -> Dict[str, Any]:
     }
 
 
+def _area_m2_to_pixels(tile_path: Path, min_area_m2: float) -> int:
+    """Converte área mínima em m² para pixels considerando o GSD real do tile."""
+    if min_area_m2 <= 0:
+        return 0
+    import rasterio
+
+    with rasterio.open(tile_path) as src:
+        px = abs(src.transform.a)
+        py = abs(src.transform.e)
+        if src.crs and not src.crs.is_geographic and px > 0 and py > 0:
+            pixel_area_m2 = px * py
+            return max(10, int(math.floor(min_area_m2 / pixel_area_m2)))
+    return max(10, int(min_area_m2))
+
+
 def _enrich_and_merge_vectors(
     vector_files: List[tuple[str, Path]],
     output_path: Path,
     mode: str,
+    min_area_m2: float = 0.0,
 ) -> int:
     """Consolida vetores dos tiles em um único arquivo com atributos cartográficos."""
     import geopandas as gpd
@@ -89,16 +106,16 @@ def _enrich_and_merge_vectors(
         perims = merged.geometry.length
         merged["area_m2"] = areas.round(2)
         merged["perimetro_m"] = perims.round(2)
-        # Compacidade isoperimétrica (4 * pi * A / P^2): próxima de 1 para polígonos compactos,
-        # próxima de 0 para faixas alongadas como logradouros.
         merged["compacidade"] = (
-            (4.0 * 3.141592653589793 * areas) / (perims.pow(2).replace(0, float("nan")))
+            (4.0 * math.pi * areas) / (perims.pow(2).replace(0, float("nan")))
         ).fillna(0.0).round(4)
 
+        if min_area_m2 > 0:
+            merged = merged[merged["area_m2"] >= min_area_m2].copy()
+
         if mode == "logradouro":
-            # Prioriza faixas alongadas ou áreas contínuas relevantes na pré-filtragem de vias
             merged = merged[
-                (merged["compacidade"] <= 0.45) | (merged["area_m2"] >= 80.0)
+                (merged["compacidade"] <= 0.45) & (merged["area_m2"] >= max(30.0, min_area_m2))
             ].copy()
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -145,7 +162,7 @@ def segment_tile(
     checkpoint_dir: Path = DEFAULT_WEIGHTS_DIR,
     device: str = "auto",
     batch: bool = False,
-    min_size: int = 120,
+    min_area_m2: float = 25.0,
     simplify_tolerance: float | None = 0.20,
 ) -> Dict[str, Any]:
     """Executa segmentação SAMGeo em um único tile GeoTIFF."""
@@ -159,7 +176,7 @@ def segment_tile(
         checkpoint_dir=checkpoint_dir,
         device=device,
         batch=batch,
-        min_size=min_size,
+        min_area_m2=min_area_m2,
         simplify_tolerance=simplify_tolerance,
         max_tiles=1,
     )
@@ -175,7 +192,7 @@ def segment_batch(
     checkpoint_dir: Path = DEFAULT_WEIGHTS_DIR,
     device: str = "auto",
     batch: bool = False,
-    min_size: int = 120,
+    min_area_m2: float = 25.0,
     simplify_tolerance: float | None = 0.20,
     max_tiles: int = 0,
 ) -> Dict[str, Any]:
@@ -192,7 +209,7 @@ def segment_batch(
 
     max_dim = 2048
     if not batch:
-        for tile_id, tile_path in tiles:
+        for _tile_id, tile_path in tiles:
             with rasterio.open(tile_path) as src:
                 if src.width > max_dim or src.height > max_dim:
                     raise ValueError(
@@ -215,7 +232,10 @@ def segment_batch(
     _emit_event(
         {
             "event": "status",
-            "message": f"Carregando SAMGeo ({model_type}) em {resolved_device} | Alvo: {mode}",
+            "message": (
+                f"Carregando SAMGeo ({model_type}) em {resolved_device} | "
+                f"Alvo: {mode} | Área mínima: {min_area_m2:.1f} m²"
+            ),
         }
     )
 
@@ -240,6 +260,7 @@ def segment_batch(
             )
             mask_path.parent.mkdir(parents=True, exist_ok=True)
 
+            min_size_px = _area_m2_to_pixels(tile_path, min_area_m2)
             sam.generate(
                 source=str(tile_path),
                 output=str(mask_path),
@@ -247,7 +268,7 @@ def segment_batch(
                 batch=batch,
                 erosion_kernel=(3, 3),
                 unique=True,
-                min_size=min_size,
+                min_size=min_size_px,
             )
             generated_masks.append(str(mask_path))
 
@@ -274,7 +295,10 @@ def segment_batch(
         vector_path_str = None
         if vector_output is not None:
             feature_count = _enrich_and_merge_vectors(
-                temp_vectors, vector_output, mode=mode
+                temp_vectors,
+                vector_output,
+                mode=mode,
+                min_area_m2=min_area_m2,
             )
             vector_path_str = str(vector_output)
 
@@ -324,10 +348,10 @@ def _add_common_seg_args(parser: argparse.ArgumentParser) -> None:
         help="Ativa modo em lotes internos do SAMGeo",
     )
     parser.add_argument(
-        "--min-size",
-        type=int,
-        default=120,
-        help="Área mínima em pixels para manter objetos segmentados",
+        "--min-area-m2",
+        type=float,
+        default=25.0,
+        help="Área mínima do objeto em metros quadrados (convertida pelo GSD do tile)",
     )
     parser.add_argument(
         "--simplify-tolerance",
@@ -411,7 +435,7 @@ def main(argv=None) -> int:
             checkpoint_dir=args.checkpoint_dir,
             device=args.device,
             batch=args.batch,
-            min_size=args.min_size,
+            min_area_m2=args.min_area_m2,
             simplify_tolerance=args.simplify_tolerance,
         )
     elif args.command == "segment-batch":
@@ -424,7 +448,7 @@ def main(argv=None) -> int:
             checkpoint_dir=args.checkpoint_dir,
             device=args.device,
             batch=args.batch,
-            min_size=args.min_size,
+            min_area_m2=args.min_area_m2,
             simplify_tolerance=args.simplify_tolerance,
             max_tiles=args.max_tiles,
         )
