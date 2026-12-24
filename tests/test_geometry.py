@@ -130,3 +130,88 @@ def test_overpass_json_to_road_layer() -> None:
     assert feat["nome"] == "Rua Teste"
     assert feat["tipo_via"] == "residential"
     assert feat["largura_est_m"] == 8.0
+
+
+def test_generate_parcels_geometric_and_voronoi() -> None:
+    """Valida subdivisão geométrica padrão e particionamento híbrido IA+Voronoi."""
+    import processing
+    from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsVectorLayer
+
+    blocks = QgsVectorLayer(
+        "Polygon?crs=EPSG:31984&field=quadra_id:integer&field=codigo:string",
+        "quadras",
+        "memory",
+    )
+    b1 = QgsFeature(blocks.fields())
+    b1.setGeometry(
+        QgsGeometry.fromPolygonXY(
+            [[QgsPointXY(0, 0), QgsPointXY(100, 0), QgsPointXY(100, 50), QgsPointXY(0, 50), QgsPointXY(0, 0)]]
+        )
+    )
+    b1.setAttributes([1, "Q0001"])
+    blocks.dataProvider().addFeatures([b1])
+    blocks.updateExtents()
+
+    roads = QgsVectorLayer("LineString?crs=EPSG:31984&field=nome:string", "vias", "memory")
+    r1 = QgsFeature(roads.fields())
+    r1.setGeometry(QgsGeometry.fromPolylineXY([QgsPointXY(0, -5), QgsPointXY(100, -5)]))
+    r1.setAttributes(["Rua Modelo"])
+    roads.dataProvider().addFeatures([r1])
+    roads.updateExtents()
+
+    # 1) Subdivisão geométrica (100x50m, frente 10m, prof 25m -> 2x10 = 20 lotes de 250 m²)
+    geom_res = processing.run(
+        "geourban_ai:generate_parcels_in_blocks",
+        {
+            "BLOCKS": blocks,
+            "ROADS": roads,
+            "STRATEGY": 1,
+            "TARGET_FRONTAGE": 10.0,
+            "TARGET_DEPTH": 25.0,
+            "MIN_PARCEL_AREA": 40.0,
+            "OUTPUT_PARCELS": "memory:",
+        },
+    )
+    geom_vl = geom_res["OUTPUT_PARCELS"]
+    assert geom_vl.featureCount() == 20
+    total_area = sum(f["area_m2"] for f in geom_vl.getFeatures())
+    assert abs(total_area - 5000.0) < 1.0
+    assert all(f["logradouro"] == "Rua Modelo" for f in geom_vl.getFeatures())
+
+    # 2) Híbrido IA + Voronoi com 4 sementes dentro da quadra
+    ai_seeds = QgsVectorLayer("Polygon?crs=EPSG:31984", "ia", "memory")
+    seed_feats = []
+    for cx in (12.5, 37.5, 62.5, 87.5):
+        f = QgsFeature()
+        f.setGeometry(
+            QgsGeometry.fromPolygonXY(
+                [[
+                    QgsPointXY(cx - 5, 15),
+                    QgsPointXY(cx + 5, 15),
+                    QgsPointXY(cx + 5, 35),
+                    QgsPointXY(cx - 5, 35),
+                    QgsPointXY(cx - 5, 15),
+                ]]
+            )
+        )
+        seed_feats.append(f)
+    ai_seeds.dataProvider().addFeatures(seed_feats)
+    ai_seeds.updateExtents()
+
+    hyb_res = processing.run(
+        "geourban_ai:generate_parcels_in_blocks",
+        {
+            "BLOCKS": blocks,
+            "AI_POLYGONS": ai_seeds,
+            "ROADS": roads,
+            "STRATEGY": 0,
+            "TARGET_FRONTAGE": 10.0,
+            "TARGET_DEPTH": 25.0,
+            "MIN_PARCEL_AREA": 40.0,
+            "OUTPUT_PARCELS": "memory:",
+        },
+    )
+    hyb_vl = hyb_res["OUTPUT_PARCELS"]
+    assert hyb_vl.featureCount() == 4
+    assert abs(sum(f["area_m2"] for f in hyb_vl.getFeatures()) - 5000.0) < 1.0
+    assert all(f["origem"] == "ia_voronoi" for f in hyb_vl.getFeatures())

@@ -5,6 +5,7 @@ from qgis.core import QgsProcessingProvider
 from ..core.config import PLUGIN_ID, PLUGIN_NAME
 from .algorithms.download_osm_roads import DownloadOSMRoadsAlgorithm
 from .algorithms.generate_blocks import GenerateBlocksAlgorithm
+from .algorithms.generate_parcels import GenerateParcelsAlgorithm
 from .algorithms.segment_tiles import SegmentTilesAIAlgorithm
 from .algorithms.tile_orthomosaic import TileOrthomosaicAlgorithm
 
@@ -17,6 +18,7 @@ class GeoUrbanAIProvider(QgsProcessingProvider):
         self.addAlgorithm(TileOrthomosaicAlgorithm())
         self.addAlgorithm(SegmentTilesAIAlgorithm())
         self.addAlgorithm(GenerateBlocksAlgorithm())
+        self.addAlgorithm(GenerateParcelsAlgorithm())
 
     def id(self) -> str:
         return PLUGIN_ID

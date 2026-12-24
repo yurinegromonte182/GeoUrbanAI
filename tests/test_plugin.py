@@ -28,4 +28,5 @@ def test_provider_registers_expected_algorithms() -> None:
         "tile_orthomosaic",
         "segment_tiles_ai",
         "generate_blocks_from_roads",
+        "generate_parcels_in_blocks",
     }
